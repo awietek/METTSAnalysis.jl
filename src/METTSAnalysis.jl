@@ -17,6 +17,7 @@ export load_metts_file_interval, load_metts_file, load_evolved_metts_file, write
 include("io.jl")
 
 export MBARState, reweight_observable, bootstrap_mbar_reweight, bootstrap_mbar_reweight_dev, compute_overlap_matrix, bootstrap_all_free_energies, bootstrap_mbar_magneto_caloric_effect, check_overlap, add_beta_derivatives
+export compute_mbar_entropy, compute_mbar_free_energy, bootstrap_mbar_entropy
 include("mbar.jl")
 
 function __init__()

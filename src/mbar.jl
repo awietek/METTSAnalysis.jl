@@ -441,6 +441,59 @@ function compute_mbar_free_energies(mbar::MBARState)
 end
 
 """
+    _entropy_profile(mbar, energy, beta_ref)
+
+`(betas, ⟨E⟩, ΔS, n_eff)` at every beta common to all states, with
+`ΔS(β) = S(β) - S(β_ref)` and `S = β⟨E⟩ - f = β⟨E⟩ + ln Z`. The constant of f cancels in ΔS.
+`beta_ref = nothing` takes the largest common beta.
+"""
+function _entropy_profile(mbar::MBARState, energy::Union{String, Symbol}, beta_ref::Union{Nothing, Real})
+    betas, E, n_eff = reweight_observable(mbar, energy)
+    betas_f, f = compute_mbar_free_energies(mbar)
+    betas == betas_f || error("Energy and free-energy beta grids differ.")  # both from _common_betas
+
+    ref = isnothing(beta_ref) ? length(betas) : _beta_index(betas, beta_ref)
+    isnothing(ref) && error("beta_ref = $beta_ref is not on the common beta grid [$(first(betas)), $(last(betas))].")
+    S = betas .* E .- f
+    return betas, E, S .- S[ref], n_eff
+end
+
+"""
+    compute_mbar_entropy(mbar::MBARState; energy=:energy, beta_ref=nothing)
+
+Entropy relative to `beta_ref`, `ΔS(β) = S(β) - S(β_ref) = β⟨E⟩(β) - f(β) - [β_ref⟨E⟩(β_ref) - f(β_ref)]`,
+at every beta common to all states. `beta_ref = nothing` takes the largest common beta, so
+that ΔS = 0 at the lowest temperature of the window.
+
+Unlike `β⟨E⟩ - f` with `f` from `compute_mbar_free_energies` (gauged at the first
+beta_collapse), ΔS does not depend on the gauge, so its bootstrap error (see
+`bootstrap_mbar_entropy`) is the error of the difference: it vanishes at `beta_ref` and
+includes the correlation of ⟨E⟩ and f.
+Returns `(betas, ΔS, n_eff)`.
+"""
+function compute_mbar_entropy(mbar::MBARState; energy::Union{String, Symbol}=:energy,
+                              beta_ref::Union{Nothing, Real}=nothing)
+    betas, _, dS, n_eff = _entropy_profile(mbar, energy, beta_ref)
+    return betas, dS, n_eff
+end
+
+"""
+    compute_mbar_free_energy(mbar::MBARState; energy=:energy, beta_ref=nothing)
+
+Free energy `F(β) = ⟨E⟩(β) - ΔS(β)/β` with ΔS from `compute_mbar_entropy`, i.e. the free
+energy assuming `S(β_ref) = 0` (F = ⟨E⟩ at `beta_ref`). NaN at β = 0.
+Returns `(betas, F, n_eff)`.
+"""
+function compute_mbar_free_energy(mbar::MBARState; energy::Union{String, Symbol}=:energy,
+                                  beta_ref::Union{Nothing, Real}=nothing)
+    betas, E, dS, n_eff = _entropy_profile(mbar, energy, beta_ref)
+    return betas, _free_energy(betas, E, dS), n_eff
+end
+
+"""`F = ⟨E⟩ - ΔS/β` at every beta, NaN at β = 0."""
+_free_energy(betas, E, dS) = [iszero(b) ? NaN : e - s / b for (b, e, s) in zip(betas, E, dS)]
+
+"""
     compute_overlap_matrix(mbar::MBARState)
 
 MBAR overlap matrix `O[i, j]`: the average, over samples of state i, of the probability
@@ -697,6 +750,43 @@ function bootstrap_all_free_energies(all_measurements, all_betas, beta_collapses
         end
     end
     return res.betas, res.values, res.values_err
+end
+
+"""
+    bootstrap_mbar_entropy(all_measurements, all_betas, beta_collapses; energy=:energy, beta_ref=nothing, n_bootstrap=500, max_inter_mbar=1000, mbar_tol=1e-8, verbose=true, groups=nothing, block_length=1)
+
+Bootstrapped entropy `ΔS(β) = S(β) - S(β_ref)` (see `compute_mbar_entropy`) and free energy
+`F(β) = ⟨E⟩ - ΔS/β` (see `compute_mbar_free_energy`), both from the same replicates. Each
+replicate references its own ΔS to `beta_ref`, so the error of ΔS vanishes there and
+includes the correlation of ⟨E⟩ and f; the error of F at `beta_ref` is that of ⟨E⟩.
+`beta_ref = nothing` takes the largest common beta.
+Returns `(betas, ΔS, ΔS_err, F, F_err, n_eff)`.
+"""
+function bootstrap_mbar_entropy(all_measurements, all_betas, beta_collapses;
+                                energy::Union{String, Symbol}=:energy, beta_ref::Union{Nothing, Real}=nothing,
+                                n_bootstrap::Int=500, max_inter_mbar::Int=1000,
+                                mbar_tol::Float64=1e-8, verbose::Bool=true, groups=nothing, block_length::Int=1)
+    # ΔS and F side by side in one value vector, so that one MBAR solve per replicate gives both
+    estimator = mbar -> begin
+        betas, E, dS, n_eff = _entropy_profile(mbar, energy, beta_ref)
+        (vcat(betas, betas), vcat(dS, _free_energy(betas, E, dS)), vcat(n_eff, n_eff))
+    end
+    res = _bootstrap_mbar(estimator, all_measurements, all_betas, beta_collapses;
+                          n_bootstrap=n_bootstrap, max_inter_mbar=max_inter_mbar, mbar_tol=mbar_tol, verbose=verbose,
+                          groups=groups, block_length=block_length)
+
+    n = length(res.betas) ÷ 2
+    S, S_err = res.values[1:n], res.values_err[1:n]
+    F, F_err = res.values[n+1:end], res.values_err[n+1:end]
+
+    if verbose
+        println("\nMBAR entropy S(β) - S(β_ref) and free energy F = E - ΔS/β (bootstrap n=$n_bootstrap):")
+        println("  beta        ΔS            ΔS_err        F             F_err")
+        for i in 1:n
+            @printf("  %8.4f  %12.6f  %12.6f  %12.6f  %12.6f\n", res.betas[i], S[i], S_err[i], F[i], F_err[i])
+        end
+    end
+    return res.betas[1:n], S, S_err, F, F_err, res.n_eff[1:n]
 end
 
 """

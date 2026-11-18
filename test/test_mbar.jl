@@ -170,6 +170,36 @@ end # module ToyED
             i = findfirst(x -> isapprox(x, b; atol=1e-8), betas_out)
             @test isapprox(dTdλ[i], ToyED.adiabatic_dT_dλ(b); rtol=1e-3)
         end
+
+        # Entropy relative to beta_ref and F = E - ΔS/β, exact here (S = ln Z + β E)
+        S_exact(b) = ToyED.lnZ(b) + b * ToyED.energy(b)
+        b_s, dS, _ = compute_mbar_entropy(mb0)                 # reference: largest beta
+        @test b_s == betas_out
+        @test dS ≈ S_exact.(b_s) .- S_exact(b_s[end]) atol=1e-8
+        @test dS[end] == 0.0
+        _, dS2, _ = compute_mbar_entropy(mb0; beta_ref=1.0)
+        @test dS2 ≈ S_exact.(b_s) .- S_exact(1.0) atol=1e-8
+        @test_throws ErrorException compute_mbar_entropy(mb0; beta_ref=7.0)
+
+        _, F, _ = compute_mbar_free_energy(mb0)
+        @test isnan(F[1])                                      # β = 0
+        @test F[2:end] ≈ ToyED.energy.(b_s[2:end]) .- dS[2:end] ./ b_s[2:end] rtol=1e-10
+        @test F[end] ≈ ToyED.energy(b_s[end]) rtol=1e-10      # S(β_ref) = 0: F = E there
+    end
+
+    @testset "Bootstrapped entropy: zero error at beta_ref, same values as the estimator" begin
+        out = @test_logs bootstrap_mbar_entropy(meas, all_betas, bcs; n_bootstrap=20, verbose=false)
+        b_s, dS, dS_err, F, F_err, n_eff = out
+        # the bootstrap solves MBAR with its own tolerance (1e-8), mbar used 1e-10
+        @test b_s == compute_mbar_entropy(mbar)[1]
+        @test dS ≈ compute_mbar_entropy(mbar)[2] atol=1e-5
+        @test F ≈ compute_mbar_free_energy(mbar)[2] atol=1e-5
+        @test dS_err[end] == 0.0                               # every replicate has ΔS = 0 at beta_ref
+        @test all(dS_err[1:end-1] .> 0) && all(F_err .> 0)
+        @test length(n_eff) == length(b_s)
+        # Sampled data: ΔS against the exact one
+        S_exact(b) = ToyED.lnZ(b) + b * ToyED.energy(b)
+        @test maximum(abs.(dS .- (S_exact.(b_s) .- S_exact(b_s[end])))) < 0.3
     end
 
     @testset "Overlap matrix and check" begin
