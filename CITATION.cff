@@ -1,0 +1,13 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "METTSAnalysis"
+version: 1.0.0
+date-released: 2026-11-21
+url: "https://github.com/Rafael-DSoares/METTSAnalysis.jl"
+license: MIT
+authors:
+  - family-names: D. Soares
+    given-names: Rafael
+    orcid: "https://orcid.org/0000-0003-0170-2808"
+  - family-names: Wietek
+    given-names: Alexander
